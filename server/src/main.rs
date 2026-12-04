@@ -8074,6 +8074,58 @@ async fn live_ping(
     ))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LiveRakeRequest {
+    #[serde(alias = "node_id")]
+    node_id: String,
+}
+
+/// Latch the totem amber for one live sphere and hand the bridge the command
+/// that does the same on the hardware. The latch clears itself when that
+/// sphere reports `NORMAL`, which is what "stay yellow till it drops" means.
+async fn live_rake(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<LiveRakeRequest>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    if !state.ingest_authorized(&headers) {
+        return Err(error(
+            StatusCode::UNAUTHORIZED,
+            "invalid sensor gateway token",
+        ));
+    }
+    if !live::valid_node_id(&body.node_id) {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "nodeId is not a valid sphere id",
+        ));
+    }
+    let node_id = body.node_id.trim().to_string();
+    let now_ms = heap::now_ms();
+    let view = {
+        let mut live = state.live()?;
+        if !live.mark_raked(&node_id, now_ms) {
+            return Err(error(
+                StatusCode::NOT_FOUND,
+                "that sphere has not reported to the hub yet",
+            ));
+        }
+        live.view(now_ms)
+    };
+    tracing::info!(node = %node_id, color = ?view.totem.color, "live sphere raked");
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({
+            "ok": true,
+            "nodeId": node_id,
+            "rakedAtMs": now_ms,
+            "totem": view.totem,
+            "rakedNodes": view.raked_nodes,
+        })),
+    ))
+}
+
 fn api_router(state: AppState) -> Router {
     let mut api = Router::new()
         .route("/health", get(health))
@@ -8099,6 +8151,7 @@ fn api_router(state: AppState) -> Router {
         // The USB bridge polls this for the physical totem and a pending ping.
         .route("/heap/state", get(live_yard))
         .route("/heap/ping", post(live_ping))
+        .route("/heap/rake", post(live_rake))
         .route("/gateway/heartbeat", post(gateway_heartbeat))
         .route(
             "/customer/gateways",

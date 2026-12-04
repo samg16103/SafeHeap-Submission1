@@ -13,7 +13,8 @@ The hub firmware prints two kinds of JSON line:
     python tools/hub-bridge.py --port COM5 --base-url http://127.0.0.1:8080
 
 It polls /api/heap/state once a second and writes the dashboard totem colour
-(G/Y/R) and any queued find-me ping (PING:SH-01) back to the hub.
+(G/Y/R), any queued find-me ping (PING:SH-01) and any latched rake
+(RAKED:SH-01) back to the hub.
 
 Dry baseline, for the RF residual map:
 
@@ -206,6 +207,7 @@ def main() -> None:
     mesh_since = 0.0
     last_color = None
     last_ping_ms = None
+    last_raked: dict[str, int] = {}
     last_poll = 0.0
     forwarded = 0
     print(f"[OK] bridging {args.port} -> {base}")
@@ -301,6 +303,23 @@ def main() -> None:
                         link.flush()
                         last_ping_ms = requested
                         print(f"[RX] find-me -> hub 'PING:{ping['nodeId']}'")
+
+                    # A rake latches the hub's own totem amber until every
+                    # sphere reads normal. Write it once per request, not once
+                    # per poll, or the latch would be re-armed forever.
+                    for raked in state.get("rakedNodes") or []:
+                        if not isinstance(raked, dict):
+                            continue
+                        raked_id = raked.get("nodeId")
+                        raked_at = raked.get("rakedAtMs")
+                        if not raked_id or not raked_at:
+                            continue
+                        if last_raked.get(raked_id) == raked_at:
+                            continue
+                        link.write((f"RAKED:{raked_id}\n").encode())
+                        link.flush()
+                        last_raked[raked_id] = raked_at
+                        print(f"[RX] raked {raked_id} -> hub 'RAKED:{raked_id}'")
 
             # `--once` drains the serial buffer and exits on the first read that
             # times out, so a wiring check forwards every queued line.

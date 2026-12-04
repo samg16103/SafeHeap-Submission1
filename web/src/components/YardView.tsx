@@ -43,6 +43,8 @@ interface Props {
   live: LiveYard | null;
   onLivePing: (nodeId: string) => void;
   livePingBusy: boolean;
+  onLiveRake: (nodeId: string) => void;
+  liveRakeBusy: boolean;
   demoEnabled: boolean;
   mode: Mode;
   risk: number | null;
@@ -132,6 +134,8 @@ export default function YardView({
   live,
   onLivePing,
   livePingBusy,
+  onLiveRake,
+  liveRakeBusy,
   demoEnabled,
   mode,
   risk,
@@ -639,7 +643,15 @@ export default function YardView({
 
         <aside className="side">
           {liveActive && (
-            <LiveHardwarePanel live={live} history={history} mode={mode} onPing={onLivePing} busy={livePingBusy} />
+            <LiveHardwarePanel
+              live={live}
+              history={history}
+              mode={mode}
+              onPing={onLivePing}
+              onRake={onLiveRake}
+              busy={livePingBusy}
+              rakeBusy={liveRakeBusy}
+            />
           )}
           {showPlan && (
           <section className="panel risk-panel" aria-label="Batch risk">

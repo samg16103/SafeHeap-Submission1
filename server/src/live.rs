@@ -57,8 +57,17 @@ pub struct LivePacket {
     pub rssi_drop_db: Option<f64>,
     #[serde(default, alias = "hub_rssi")]
     pub hub_rssi: Option<i32>,
+    /// The sphere-to-sphere RSSI the hub's radio read, sent alongside
+    /// `rssi_drop_db`. Accepted so the reference hub line parses; the yard
+    /// draws the drop, not the raw peer power.
+    #[serde(default, alias = "peer_rssi")]
+    pub peer_rssi: Option<i32>,
     #[serde(default, alias = "active_pads")]
     pub active_pads: Option<u8>,
+    /// Optional packing zone the hub prints with each packet. Diagnostic only:
+    /// the live yard places spheres from the radio, never from this number.
+    #[serde(default)]
+    pub zone: Option<u32>,
     #[serde(alias = "risk_level")]
     pub risk_level: RiskLevel,
     #[serde(default, alias = "battery_v")]
@@ -94,6 +103,12 @@ impl LivePacket {
             .is_some_and(|rssi| !(-127..=0).contains(&rssi))
         {
             return Err("hub_rssi must be between -127 and 0 dBm".to_string());
+        }
+        if self
+            .peer_rssi
+            .is_some_and(|rssi| !(-127..=0).contains(&rssi))
+        {
+            return Err("peer_rssi must be between -127 and 0 dBm".to_string());
         }
         if self.active_pads.is_some_and(|pads| pads > 4) {
             return Err("active_pads must be 0 to 4".to_string());
@@ -171,6 +186,10 @@ struct LiveNode {
 }
 
 impl LiveNode {
+    fn is_stale(&self, now_ms: i64) -> bool {
+        now_ms - self.received_at_ms > STALE_AFTER_MS
+    }
+
     fn smoothed_rssi(&self) -> Option<f64> {
         if self.rssi.is_empty() {
             return None;
@@ -179,7 +198,7 @@ impl LiveNode {
         Some(sum / self.rssi.len() as f64)
     }
 
-    fn view(&self, node_id: &str, now_ms: i64) -> LiveNodeView {
+    fn view(&self, node_id: &str, now_ms: i64, raked: bool) -> LiveNodeView {
         let smoothed = self.smoothed_rssi();
         let (position, distance, bearing_deg) = match &self.mesh_fix {
             Some(fix) => (
@@ -217,6 +236,7 @@ impl LiveNode {
             received_at_ms: self.received_at_ms,
             age_ms,
             stale: age_ms > STALE_AFTER_MS,
+            raked,
             samples: self.history.len(),
         }
     }
@@ -243,6 +263,9 @@ pub struct LiveNodeView {
     pub received_at_ms: i64,
     pub age_ms: i64,
     pub stale: bool,
+    /// The worker turned this pocket; the totem stays amber until the next
+    /// `NORMAL` reading for this sphere.
+    pub raked: bool,
     pub samples: usize,
 }
 
@@ -271,6 +294,15 @@ pub struct PendingPing {
     pub requested_at_ms: i64,
 }
 
+/// A latched rake, with the moment it was asked for so the bridge writes
+/// `RAKED:SH-01` once and not every poll.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RakedNode {
+    pub node_id: String,
+    pub raked_at_ms: i64,
+}
+
 /// The live yard as the browser and the USB bridge read it.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -279,6 +311,8 @@ pub struct LiveYardView {
     pub bonds: Vec<LiveBondView>,
     pub totem: LiveTotem,
     pub pending_ping: Option<PendingPing>,
+    /// Spheres whose totem latch is still waiting for a normal reading.
+    pub raked_nodes: Vec<RakedNode>,
     pub stale_after_ms: i64,
     pub last_packet_ms: Option<i64>,
     /// RMS residual of the last mesh round, or `None` before the first one.
@@ -295,6 +329,8 @@ pub struct LiveYardView {
 pub struct LiveYard {
     nodes: BTreeMap<String, LiveNode>,
     pending_ping: Option<PendingPing>,
+    /// Sphere ID -> when it was raked. Cleared by that sphere's next `NORMAL`.
+    raked: BTreeMap<String, i64>,
     next_bearing_slot: u32,
     last_mesh_error_m: Option<f64>,
     last_mesh_pockets: Vec<mesh::WetPocket>,
@@ -306,6 +342,8 @@ impl LiveYard {
         let node_id = packet.node_id.trim().to_string();
         let sample = LiveSample::from_packet(&packet, at_ms);
         let slot = self.next_bearing_slot;
+        let raked = self.raked.contains_key(&node_id);
+        let cleared = packet.risk_level == RiskLevel::Normal;
         let node = self.nodes.entry(node_id.clone()).or_insert_with(|| {
             self.next_bearing_slot += 1;
             LiveNode {
@@ -329,7 +367,25 @@ impl LiveYard {
                 node.rssi.remove(0);
             }
         }
-        node.view(&node_id, at_ms)
+        let view = node.view(&node_id, at_ms, raked && !cleared);
+        // The latch is a toe-hold on safety, not a state to switch off: one
+        // normal reading releases it, which is what the raked button promises.
+        if cleared {
+            self.raked.remove(&node_id);
+        }
+        view
+    }
+
+    /// Latch the totem amber for one sphere. `false` when the hub has never
+    /// reported it, so a typo cannot pin the totem on a sphere that is not
+    /// there.
+    pub fn mark_raked(&mut self, node_id: &str, at_ms: i64) -> bool {
+        let id = node_id.trim();
+        if !self.nodes.contains_key(id) {
+            return false;
+        }
+        self.raked.insert(id.to_string(), at_ms);
+        true
     }
 
     /// Adopt an anchor-free fix for any sphere the round named. Spheres with no
@@ -357,7 +413,7 @@ impl LiveYard {
         let nodes: Vec<LiveNodeView> = self
             .nodes
             .iter()
-            .map(|(node_id, node)| node.view(node_id, now_ms))
+            .map(|(node_id, node)| node.view(node_id, now_ms, self.raked.contains_key(node_id)))
             .collect();
 
         let mut alert_nodes = Vec::new();
@@ -380,11 +436,28 @@ impl LiveYard {
                 RiskLevel::Normal | RiskLevel::Unknown => {}
             }
         }
+        // A raked pocket keeps the totem amber while its sphere is still on
+        // the wire; a fresh critical reading still wins, because the amber is
+        // a drying signal and not permission to ignore the pile.
+        let raked_active = self.raked.keys().any(|id| {
+            self.nodes
+                .get(id)
+                .is_some_and(|node| !node.is_stale(now_ms))
+        });
         let color = match worst {
             RiskLevel::Critical => TotemColor::Red,
             RiskLevel::Risk => TotemColor::Orange,
+            RiskLevel::Normal | RiskLevel::Unknown if raked_active => TotemColor::Orange,
             RiskLevel::Normal | RiskLevel::Unknown => TotemColor::Green,
         };
+        let raked_nodes: Vec<RakedNode> = self
+            .raked
+            .iter()
+            .map(|(node_id, raked_at_ms)| RakedNode {
+                node_id: node_id.clone(),
+                raked_at_ms: *raked_at_ms,
+            })
+            .collect();
 
         let bonds = nodes
             .windows(2)
@@ -424,6 +497,7 @@ impl LiveYard {
             nodes,
             bonds,
             pending_ping,
+            raked_nodes,
             stale_after_ms: STALE_AFTER_MS,
             last_packet_ms: self.nodes.values().map(|node| node.received_at_ms).max(),
             localization_error_m: self.last_mesh_error_m,
@@ -467,6 +541,8 @@ mod tests {
             rssi_drop_db: Some(2.0),
             hub_rssi: Some(rssi),
             active_pads: Some(1),
+            peer_rssi: None,
+            zone: None,
             risk_level: risk,
             battery_v: None,
             captured_at_ms: None,
@@ -536,6 +612,51 @@ mod tests {
             view.localization_error_m,
             Some(solution.localization_error_m)
         );
+    }
+
+    #[test]
+    fn the_full_reference_hub_line_parses_including_peer_rssi_and_zone() {
+        // Copied from firmware/final_v3/hub/hub.ino's print-on-receive line.
+        let packet: LivePacket = serde_json::from_str(
+            r#"{"node_id":"SH-01","temp_c":30.4,"rh_pct":78.5,"moisture_wb":14.2,
+                "rssi_drop_db":0.0,"peer_rssi":-61,"hub_rssi":-47,"active_pads":1,
+                "risk_level":"NORMAL","zone":0,"seq":7}"#,
+        )
+        .expect("the hub's own line must parse");
+        packet.validate().expect("and it must be in range");
+        assert_eq!(packet.peer_rssi, Some(-61));
+        assert_eq!(packet.zone, Some(0));
+    }
+
+    #[test]
+    fn raking_latches_the_totem_amber_until_that_sphere_reports_normal() {
+        let mut yard = LiveYard::default();
+        assert!(
+            !yard.mark_raked("SH-09", 1_000),
+            "a sphere the hub never reported must not latch"
+        );
+        yard.ingest(packet("SH-01", RiskLevel::Normal, 6.0, -46), 1_000);
+        assert_eq!(yard.view(1_000).totem.color, TotemColor::Green);
+
+        assert!(yard.mark_raked("SH-01", 2_000));
+        let raked = yard.view(2_000);
+        assert_eq!(raked.totem.color, TotemColor::Orange);
+        assert!(raked.nodes[0].raked);
+        assert_eq!(raked.raked_nodes.len(), 1);
+        assert_eq!(raked.raked_nodes[0].node_id, "SH-01");
+
+        // A dry reading releases it, and the latch is not replayed.
+        yard.ingest(packet("SH-01", RiskLevel::Normal, 5.8, -46), 3_000);
+        let cleared = yard.view(3_000);
+        assert_eq!(cleared.totem.color, TotemColor::Green);
+        assert!(!cleared.nodes[0].raked);
+        assert!(cleared.raked_nodes.is_empty());
+
+        // Safety still outranks the amber: a raked pocket that turns critical
+        // shows red, and an unraked wet pocket does not turn the totem green.
+        yard.mark_raked("SH-01", 4_000);
+        yard.ingest(packet("SH-01", RiskLevel::Critical, 17.4, -46), 5_000);
+        assert_eq!(yard.view(5_000).totem.color, TotemColor::Red);
     }
 
     #[test]

@@ -167,11 +167,15 @@ x-safeheap-token: <only when SAFEHEAP_INGEST_TOKEN is set>
 | `moisture_wb` | number | no | 0–100 % wet basis; the server never derives it |
 | `temp_c`, `rh_pct` | number | no | −40–125 °C, 0–100 % |
 | `hub_rssi` | integer | no | −127–0 dBm, measured by the hub radio |
+| `peer_rssi` | integer | no | −127–0 dBm of the last sphere-to-sphere packet; `rssi_drop_db` is what the yard draws |
+| `zone` | integer | no | optional packing slot the hub prints; diagnostic, never used for placement |
 | `rssi_drop_db` | number | no | 0–60 dB of sphere-to-sphere loss |
 | `active_pads`, `battery_v`, `seq`, `captured_at_ms` | number | no | contact pads 0–4, battery 0–6 V |
 
 Both `node_id` and `nodeId` spellings are accepted. Unknown fields are rejected
-with `400`, so a firmware change and this route have to land together.
+with `400`, so a firmware change and this route have to land together. The
+reference hub in `firmware/final_v3/hub/` prints `peer_rssi` and `zone` with
+every frame, and both are accepted here.
 Response `202`:
 
 ```json
@@ -210,7 +214,25 @@ Content-Type: application/json
 The bridge polls `/api/heap/state` once a second and writes `PING:SH-01` to the
 serial port once per `requestedAtMs`; it also writes `G`, `Y` or `R` whenever
 the totem colour changes. A token-protected deployment requires the same
-`x-safeheap-token` for both the telemetry and the ping.
+`x-safeheap-token` for the telemetry, the ping and the rake.
+
+### Raked
+
+```http
+POST /api/heap/rake
+Content-Type: application/json
+
+{"nodeId": "SH-01"}
+```
+
+Latching a rake answers `202` with `{ok, nodeId, rakedAtMs, totem, rakedNodes}`.
+The sphere must have reported at least once, or the route answers `404`: the
+latch belongs to a real pocket, not a typed-in label. `rakedNodes[]` carries
+`{nodeId, rakedAtMs}` so the bridge writes `RAKED:SH-01` once per request, and
+the totem stays `ORANGE` while that sphere is still on the wire — a fresh
+`CRITICAL` reading still outranks it with `RED`. The sphere's next `NORMAL`
+reading releases the latch and the totem returns to `GREEN` (or to `ORANGE` if
+another pocket is still wet).
 
 ```bash
 pip install pyserial

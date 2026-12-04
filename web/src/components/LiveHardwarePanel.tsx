@@ -6,7 +6,9 @@ interface Props {
   history: ReadingHistory | null;
   mode: Mode;
   onPing: (nodeId: string) => void;
+  onRake: (nodeId: string) => void;
   busy: boolean;
+  rakeBusy: boolean;
 }
 
 function ageLabel(ms: number): string {
@@ -31,6 +33,7 @@ function riskClass(risk: RiskLevel): string {
 
 function riskWord(node: LiveNode): string {
   if (node.stale) return "Stale packet";
+  if (node.raked) return "Raked · drying";
   if (node.latest.riskLevel === "CRITICAL") return "Critical";
   if (node.latest.riskLevel === "RISK") return "Watch";
   if (node.latest.riskLevel === "NORMAL") return "Within band";
@@ -45,7 +48,7 @@ function reading(value: number | null, suffix: string, digits = 1): string {
  * The live half of the yard: what the hub forwarded, the distance its radio
  * implies, and the one command the page can send back to the hardware.
  */
-export default function LiveHardwarePanel({ live, history, mode, onPing, busy }: Props) {
+export default function LiveHardwarePanel({ live, history, mode, onPing, onRake, busy, rakeBusy }: Props) {
   if (!live || live.nodes.length === 0) return null;
   const stale = live.nodes.filter((node) => node.stale).length;
   const lastSeen = live.lastPacketMs == null ? "no packet yet" : ageLabel(live.serverNowMs - live.lastPacketMs);
@@ -128,6 +131,14 @@ export default function LiveHardwarePanel({ live, history, mode, onPing, busy }:
               </span>
               <button className="btn btn-ghost" onClick={() => onPing(node.nodeId)} disabled={busy}>
                 Find sphere
+              </button>
+              <button
+                className="btn btn-ghost"
+                onClick={() => onRake(node.nodeId)}
+                disabled={rakeBusy || node.stale || node.raked}
+                title={node.raked ? "Already raked; the totem turns green when the reading returns to normal" : undefined}
+              >
+                {node.raked ? "Raked · amber" : "Raked"}
               </button>
             </div>
           </article>

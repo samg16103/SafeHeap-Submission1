@@ -495,6 +495,23 @@ export async function pingLiveNode(nodeId: string): Promise<LivePingResult> {
   return parse<LivePingResult>(response);
 }
 
+export interface LiveRakeResult {
+  ok: boolean;
+  nodeId: string;
+  rakedAtMs: number;
+  totem: LiveYard["totem"];
+}
+
+/** Latch the totem amber for one sphere; it clears on that sphere's next NORMAL. */
+export async function rakeLiveNode(nodeId: string): Promise<LiveRakeResult> {
+  const response = await fetch(apiUrl("/api/heap/rake"), {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ nodeId }),
+  });
+  return parse<LiveRakeResult>(response);
+}
+
 export interface HealthStatus {
   status: string;
   service: string;

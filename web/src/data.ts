@@ -349,6 +349,8 @@ export interface LiveNode {
   receivedAtMs: number;
   ageMs: number;
   stale: boolean;
+  /** The worker turned this pocket; the totem stays amber until it reads normal. */
+  raked?: boolean;
   samples: number;
 }
 
@@ -380,12 +382,19 @@ export interface PendingPing {
   requestedAtMs: number;
 }
 
+/** A latched rake the bridge still has to write to the hub. */
+export interface RakedNode {
+  nodeId: string;
+  rakedAtMs: number;
+}
+
 /** `/api/heap/live` and `/api/heap/state` share this response. */
 export interface LiveYard {
   nodes: LiveNode[];
   bonds: LiveBond[];
   totem: LiveTotem;
   pendingPing: PendingPing | null;
+  rakedNodes?: RakedNode[];
   staleAfterMs: number;
   lastPacketMs: number | null;
   /** RMS residual of the last anchor-free mesh round. */

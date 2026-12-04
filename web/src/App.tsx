@@ -7,6 +7,7 @@ import {
   health,
   listBatches,
   pingLiveNode,
+  rakeLiveNode,
   pingNode,
   rakeNode,
   runDemo,
@@ -59,6 +60,7 @@ export default function App() {
   // bridge posts one, which is what switches the yard from plan to live.
   const [live, setLive] = useState<LiveYard | null>(null);
   const [livePingBusy, setLivePingBusy] = useState(false);
+  const [liveRakeBusy, setLiveRakeBusy] = useState(false);
   const [batches, setBatches] = useState<BatchSummary[]>([]);
   const [batchId, setBatchId] = useState("");
   const knownBatchIds = useRef<Set<string>>(new Set());
@@ -316,6 +318,18 @@ export default function App() {
     }
   }
 
+  async function handleLiveRake(nodeId: string) {
+    setLiveRakeBusy(true);
+    try {
+      await rakeLiveNode(nodeId);
+      setLive(await fetchLiveYard());
+    } catch {
+      setError("The raked command could not reach the API");
+    } finally {
+      setLiveRakeBusy(false);
+    }
+  }
+
   async function handlePing(id: string) {
     try {
       const result = await pingNode(id);
@@ -552,6 +566,8 @@ export default function App() {
                 live={live}
                 onLivePing={handleLivePing}
                 livePingBusy={livePingBusy}
+                onLiveRake={handleLiveRake}
+                liveRakeBusy={liveRakeBusy}
                 demoEnabled={demoEnabled}
                 mode={mode}
                 risk={data.risk}

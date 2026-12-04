@@ -209,6 +209,8 @@ const LIVE_TONE = {
 function liveColor(node: LiveNode): string {
   if (node.stale) return SOLID.unknown;
   if (node.latest.riskLevel === "CRITICAL") return SOLID.red;
+  // A raked pocket is drying: yellow until its next normal reading.
+  if (node.raked) return SOLID.yellow;
   if (node.latest.riskLevel === "RISK") return SOLID.orange;
   if (node.latest.riskLevel === "NORMAL") return SOLID.green;
   return SOLID.unknown;
